@@ -25,9 +25,14 @@ class StateClient:
 
     def stop(self):
         """
-        Terminates execution of state client
+        Terminates execution of state client and closes its connection. Leaving the connection open
+        would let the server keep sending to a client that no longer reads: once the socket buffers
+        fill, that sender stalls and the states reaching other clients fall behind the game. Closing
+        the connection under a waiting `recv` makes it raise (a TypeError, as the handle is gone),
+        which ends the update thread.
         """
         self.is_running = False
+        self.client.close()
 
     @property
     def new_state(self) -> np.array:
@@ -108,7 +113,10 @@ class StateClient:
 
     def _run(self):
         while self.is_running:
-            game_state = self.client.recv()
+            try:
+                game_state = self.client.recv()
+            except (EOFError, OSError, TypeError):
+                break
             self._latest_state = game_state
             self._is_stale = False
 
