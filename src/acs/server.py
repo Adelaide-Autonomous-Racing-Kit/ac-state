@@ -8,7 +8,7 @@ from loguru import logger
 
 ADDRESS = "localhost"
 PORT = 6002
-FRAME_WAIT_TIMEOUT_S = 1.0
+UPDATE_WAIT_TIMEOUT_S = 1.0
 
 
 class StateServer:
@@ -17,7 +17,7 @@ class StateServer:
         The underlying `AssettoCorsaData` class continually scrapes
         the game state from memory and if an update step has occurred
         the new state is sent to all clients connected. Each sender blocks until the scraper
-        signals a new frame rather than polling: under Wine a spinning sender holds the
+        signals an update rather than polling: under Wine a spinning sender holds the
         interpreter lock long enough to starve the scraper, and a sleeping one can oversleep.
 
     """
@@ -31,20 +31,25 @@ class StateServer:
 
     def send_state(self, connection: socket):
         """
-        Sends one state per frame the game draws. A frame is marked by the graphics packet id, which
-        the game rewrites with the graphics page (where the car's position lives); the lap clock is
-        not used, as with Custom Shaders Patch at night it can hold still while the car keeps moving.
+        Sends a state each time the game updates its shared memory: every physics step, so state
+        modelled from the simulated IMU can be updated between frames independent of the frame
+        rate, and every drawn frame. Updates are marked by the physics and graphics packet ids;
+        the lap clock is not used, as with Custom Shaders Patch at night it can hold still while
+        the car keeps moving.
         """
-        last_packet_id = -1
+        last_packet_ids = (-1, -1)
         is_connected = True
         while is_connected:
-            game_state = self.assetto_corsa_data.wait_for_frame(
-                last_packet_id, FRAME_WAIT_TIMEOUT_S
+            game_state = self.assetto_corsa_data.wait_for_update(
+                last_packet_ids, UPDATE_WAIT_TIMEOUT_S
             )
             if game_state is None:
                 continue
             is_connected = self._send_state(connection, game_state)
-            last_packet_id = game_state["graphics_packet_id"]
+            last_packet_ids = (
+                game_state["physics_packet_id"],
+                game_state["graphics_packet_id"],
+            )
 
     def _send_state(self, connection: socket, game_state: Dict) -> bool:
         is_sent = False
@@ -66,7 +71,7 @@ class StateServer:
         Connections accepted from the listener inherit its options. TCP_NODELAY sends each state as
         soon as it is written: with Nagle's algorithm on, the small writes that make up a message
         wait on the client's delayed acknowledgement, and states arrive in bursts roughly every
-        40 ms instead of once per frame.
+        40 ms instead of as they are produced.
         """
         listener_socket = self.listener._listener._socket
         listener_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
