@@ -13,14 +13,14 @@ from loguru import logger
 class AssettoCorsaData:
     """
     Copies Assetto Corsa's shared memory each time the game rewrites either page, and wakes
-        anyone waiting in `wait_for_update`. The physics page is rewritten every physics step,
-        several times per drawn frame, and the graphics page (which holds the car's position)
-        once per frame, so states arrive at the physics rate whatever the frame rate, and the
-        graphics packet id tells which of them start a new frame.
+        anyone waiting in `wait_for_update`. The physics page is rewritten every physics step
+        (333 Hz) and the graphics page more often still (about 530 times a second on a 60 fps
+        capture, so it does not mark drawn frames), so every physics step reaches the clients
+        whatever the frame rate.
 
         It polls both packet ids and yields with `time.sleep(0)` between polls rather than
         sleeping for a set time: under Wine a short timed sleep can stretch to the ~15 ms Windows
-        timer tick partway through a session, which made the state lag the 60 fps capture.
+        timer tick partway through a session, which made the state lag the image capture.
     """
 
     def __init__(self):
