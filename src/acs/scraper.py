@@ -3,7 +3,7 @@ import mmap
 import struct
 from threading import Condition, Lock, Thread
 import time
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from acs.shared_memory.ac import cars
 from acs.shared_memory.ac.graphics import GraphicsSharedMemory
@@ -13,10 +13,13 @@ from loguru import logger
 
 class AssettoCorsaData:
     """
-    Copies Assetto Corsa's shared memory each time the game draws a frame, which is when it
-        rewrites the graphics page, and wakes anyone waiting in `wait_for_frame`.
+    Copies Assetto Corsa's shared memory each time the game rewrites either page, and wakes
+        anyone waiting in `wait_for_update`. The physics page is rewritten every physics step,
+        several times per drawn frame, and the graphics page (which holds the car's position)
+        once per frame, so states arrive at the physics rate whatever the frame rate, and the
+        graphics packet id tells which of them start a new frame.
 
-        It polls the graphics packet id and yields with `time.sleep(0)` between polls rather than
+        It polls both packet ids and yields with `time.sleep(0)` between polls rather than
         sleeping for a set time: under Wine a short timed sleep can stretch to the ~15 ms Windows
         timer tick partway through a session, which made the state lag the 60 fps capture.
 
@@ -41,23 +44,31 @@ class AssettoCorsaData:
         self._cars_memory_map = mmap.mmap(-1, cars.TABLE_BYTES, cars.MEMORY_NAME)
         self._unpack_int = struct.Struct("i").unpack
         self.update_lock = Lock()
-        self._new_frame = Condition(self.update_lock)
+        self._new_update = Condition(self.update_lock)
         self._update()
         self.update_thread = Thread(target=self._run, daemon=True)
         self.update_thread.start()
 
     def _run(self):
         while True:
-            if self._peek_graphics_packet_id() == self.graphics_packet_id:
+            if self._peek_packet_ids() == self.packet_ids:
                 time.sleep(0)
                 continue
             self._update()
 
-    def _peek_graphics_packet_id(self) -> int:
-        self._graphics_memory_map.seek(0)
-        return self._unpack_int(
-            self._graphics_memory_map.read(ctypes.sizeof(ctypes.c_int))
-        )[0]
+    @property
+    def packet_ids(self) -> Tuple[int, int]:
+        return self.physics_packet_id, self.graphics_packet_id
+
+    def _peek_packet_ids(self) -> Tuple[int, int]:
+        return (
+            self._peek_packet_id(self._physics_memory_map),
+            self._peek_packet_id(self._graphics_memory_map),
+        )
+
+    def _peek_packet_id(self, memory_map: mmap.mmap) -> int:
+        memory_map.seek(0)
+        return self._unpack_int(memory_map.read(ctypes.sizeof(ctypes.c_int)))[0]
 
     def _update(self):
         self._reset_buffer_positions()
@@ -77,7 +88,7 @@ class AssettoCorsaData:
             self.physics_packet_id = self._unpack_int(physics_bytes[0])[0]
             self.combined_byte_string = graphics_bytes[1] + physics_bytes[1]
             self.car_table = car_table
-            self._new_frame.notify_all()
+            self._new_update.notify_all()
 
     @property
     def game_state(self) -> Dict:
@@ -88,16 +99,16 @@ class AssettoCorsaData:
             game_state["cars"] = self.car_table
         return game_state
 
-    def wait_for_frame(
-        self, last_graphics_packet_id: int, timeout_s: float
+    def wait_for_update(
+        self, last_packet_ids: Tuple[int, int], timeout_s: float
     ) -> Optional[Dict]:
         """
-        Blocks until a frame newer than `last_graphics_packet_id` has been copied and returns its
-        state, or returns None if none arrives within `timeout_s`.
+        Blocks until a state with packet ids other than `last_packet_ids` (physics, graphics) has
+        been copied and returns it, or returns None if none arrives within `timeout_s`.
         """
-        with self._new_frame:
-            is_new = self._new_frame.wait_for(
-                lambda: self.graphics_packet_id != last_graphics_packet_id, timeout_s
+        with self._new_update:
+            is_new = self._new_update.wait_for(
+                lambda: self.packet_ids != last_packet_ids, timeout_s
             )
             if not is_new:
                 return None
