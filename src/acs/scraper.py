@@ -5,6 +5,7 @@ from threading import Condition, Lock, Thread
 import time
 from typing import Dict, Optional, Tuple
 
+from acs.shared_memory.ac import cars
 from acs.shared_memory.ac.graphics import GraphicsSharedMemory
 from acs.shared_memory.ac.physics import PhysicsSharedMemory
 from loguru import logger
@@ -21,6 +22,11 @@ class AssettoCorsaData:
         It polls both packet ids and yields with `time.sleep(0)` between polls rather than
         sleeping for a set time: under Wine a short timed sleep can stretch to the ~15 ms Windows
         timer tick partway through a session, which made the state lag the image capture.
+
+        The car table published by the AARKCars Lua app (`acs.shared_memory.ac.cars`) is copied
+        straight after the graphics page, so both describe the same update. The app writes it once
+        per drawn frame, so it can trail the graphics page by up to a frame. Opening the shared
+        memory creates it if the app has not yet, and it reads as empty until the app writes to it.
     """
 
     def __init__(self):
@@ -36,6 +42,7 @@ class AssettoCorsaData:
             "Local\\acpmf_graphics",
             access=mmap.ACCESS_READ,
         )
+        self._cars_memory_map = mmap.mmap(-1, cars.TABLE_BYTES, cars.MEMORY_NAME)
         self._unpack_int = struct.Struct("i").unpack
         self.update_lock = Lock()
         self._new_update = Condition(self.update_lock)
@@ -71,14 +78,17 @@ class AssettoCorsaData:
     def _reset_buffer_positions(self):
         self._physics_memory_map.seek(0)
         self._graphics_memory_map.seek(0)
+        self._cars_memory_map.seek(0)
 
     def _read_from_buffers(self):
         graphics_bytes = read_memory(self._graphics_memory_map, GraphicsSharedMemory)
+        car_table = cars.trim(self._cars_memory_map.read(cars.TABLE_BYTES))
         physics_bytes = read_memory(self._physics_memory_map, PhysicsSharedMemory)
         with self.update_lock:
             self.graphics_packet_id = self._unpack_int(graphics_bytes[0])[0]
             self.physics_packet_id = self._unpack_int(physics_bytes[0])[0]
             self.combined_byte_string = graphics_bytes[1] + physics_bytes[1]
+            self.car_table = car_table
             self._new_update.notify_all()
 
     @property
@@ -87,6 +97,7 @@ class AssettoCorsaData:
             game_state = {"physics_packet_id": self.physics_packet_id}
             game_state["graphics_packet_id"] = self.graphics_packet_id
             game_state["state"] = self.combined_byte_string
+            game_state["cars"] = self.car_table
         return game_state
 
     def wait_for_update(
@@ -106,6 +117,7 @@ class AssettoCorsaData:
                 "physics_packet_id": self.physics_packet_id,
                 "graphics_packet_id": self.graphics_packet_id,
                 "state": self.combined_byte_string,
+                "cars": self.car_table,
             }
 
 
