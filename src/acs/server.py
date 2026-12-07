@@ -31,9 +31,10 @@ class StateServer:
 
     def send_state(self, connection: socket):
         """
-        Sends a state each time the game updates its shared memory: every physics step, so state
-        modelled from the simulated IMU can be updated between frames independent of the frame
-        rate, and every drawn frame. Updates are marked by the physics and graphics packet ids;
+        Sends a state each time the game updates its shared memory, so every physics step
+        reaches the client and state modelled from the simulated IMU can be updated between
+        frames independent of the frame rate. Updates are marked by the physics and graphics
+        packet ids;
         the lap clock is not used, as with Custom Shaders Patch at night it can hold still while
         the car keeps moving.
         """

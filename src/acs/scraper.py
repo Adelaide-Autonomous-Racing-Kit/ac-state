@@ -14,18 +14,19 @@ from loguru import logger
 class AssettoCorsaData:
     """
     Copies Assetto Corsa's shared memory each time the game rewrites either page, and wakes
-        anyone waiting in `wait_for_update`. The physics page is rewritten every physics step,
-        several times per drawn frame, and the graphics page (which holds the car's position)
-        once per frame, so states arrive at the physics rate whatever the frame rate, and the
-        graphics packet id tells which of them start a new frame.
+        anyone waiting in `wait_for_update`. The physics page is rewritten every physics step
+        (333 Hz) and the graphics page more often still (about 530 times a second on a 60 fps
+        capture, so it does not mark drawn frames), so every physics step reaches the clients
+        whatever the frame rate.
 
         It polls both packet ids and yields with `time.sleep(0)` between polls rather than
         sleeping for a set time: under Wine a short timed sleep can stretch to the ~15 ms Windows
-        timer tick partway through a session, which made the state lag the 60 fps capture.
+        timer tick partway through a session, which made the state lag the image capture.
 
         The car table published by the AARKCars Lua app (`acs.shared_memory.ac.cars`) is copied
-        straight after the graphics page, so both describe the same frame. Opening the shared memory
-        creates it if the app has not yet, and it reads as empty until the app writes to it.
+        straight after the graphics page, so both describe the same update. The app writes it once
+        per drawn frame, so it can trail the graphics page by up to a frame. Opening the shared
+        memory creates it if the app has not yet, and it reads as empty until the app writes to it.
     """
 
     def __init__(self):
